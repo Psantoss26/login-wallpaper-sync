@@ -24,10 +24,11 @@ uid=${PKEXEC_UID:-}
 [[ $uid =~ ^[0-9]+$ ]] || die "falta PKEXEC_UID; lánzalo con pkexec"
 IFS=: read -r user_name _ _ gid _ user_home _ < <(getent passwd "$uid") || die "usuario $uid desconocido"
 
-image='' size='cover' repeat='no-repeat' color=''
+image='' size='cover' repeat='no-repeat' color='' stretch=''
 while [[ $# -gt 0 ]]; do
     case $1 in
         --image)  image=${2-};  shift 2 ;;
+        --stretch) stretch=${2-}; shift 2 ;;
         --size)   size=${2-};   shift 2 ;;
         --repeat) repeat=${2-}; shift 2 ;;
         --color)  color=${2-};  shift 2 ;;
@@ -39,6 +40,24 @@ done
 [[ $repeat =~ ^(repeat|repeat-x|repeat-y|no-repeat|space|round)$ ]] || die "background-repeat no válido: $repeat"
 [[ -z $color || $color =~ ^#[0-9A-Fa-f]{6}$ ]] || die "color no válido: $color"
 [[ -z $image || $image == /* ]] || die "la ruta de la imagen debe ser absoluta"
+if [[ -n $stretch ]]; then
+    [[ $stretch =~ ^([0-9]{2,5})x([0-9]{2,5})$ ]] || die "tamaño de estirado no válido: $stretch"
+    stretch_w=${BASH_REMATCH[1]} stretch_h=${BASH_REMATCH[2]}
+    (( stretch_w <= 32768 && stretch_h <= 32768 && stretch_w * stretch_h <= 150000000 )) \
+        || die "tamaño de estirado demasiado grande: $stretch"
+fi
+
+# Estira la imagen a WxH sin mantener proporción, como 'spanned' en mutter.
+# Se ejecuta como el usuario y escribe el resultado por stdout.
+STRETCH_PY='
+import sys, gi
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import GdkPixbuf
+pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), False)
+fmt, keys, vals = ("png", [], []) if pb.get_has_alpha() else ("jpeg", ["quality"], ["95"])
+ok, buf = pb.save_to_bufferv(fmt, keys, vals)
+sys.stdout.buffer.write(buf)
+'
 
 as_user() {
     setpriv --reuid="$uid" --regid="$gid" --init-groups --no-new-privs --reset-env -- "$@"
@@ -51,8 +70,16 @@ changed=0
 # --- Imagen ---------------------------------------------------------------
 uri=''
 if [[ -n $image ]]; then
-    as_user head -c $((MAX_IMAGE_BYTES + 1)) -- "$image" > "$tmpdir/img" \
+    src_bytes=$(as_user stat -L -c %s -- "$image") \
         || die "no se pudo leer la imagen como $user_name: $image"
+    (( src_bytes <= MAX_IMAGE_BYTES )) || die "imagen demasiado grande"
+    if [[ -n $stretch ]]; then
+        as_user python3 -I -c "$STRETCH_PY" "$image" "$stretch_w" "$stretch_h" > "$tmpdir/img" \
+            || die "no se pudo estirar la imagen a $stretch"
+    else
+        as_user head -c $((MAX_IMAGE_BYTES + 1)) -- "$image" > "$tmpdir/img" \
+            || die "no se pudo leer la imagen como $user_name: $image"
+    fi
     (( $(stat -c %s "$tmpdir/img") <= MAX_IMAGE_BYTES )) || die "imagen demasiado grande"
     case $(file -b --mime-type "$tmpdir/img") in
         image/jpeg) ext=jpg ;;

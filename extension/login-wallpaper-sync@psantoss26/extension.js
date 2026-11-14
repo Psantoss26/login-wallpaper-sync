@@ -9,6 +9,7 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 Gio._promisify(Gio.Subprocess.prototype, 'communicate_utf8_async');
 
@@ -18,7 +19,10 @@ const DEBOUNCE_SECONDS = 2;
 
 // picture-options de GNOME -> [background-size, background-repeat] de GDM.
 // En GDM el fondo es un único widget que ocupa todo el escenario (todos los
-// monitores), así que 'cover' equivale a 'spanned'.
+// monitores). 'spanned' en mutter ESTIRA la imagen (sin mantener proporción)
+// al rectángulo de todos los monitores; CSS no tiene ese modo, así que el
+// helper genera una copia ya estirada al tamaño del escritorio y 'cover' la
+// pinta tal cual, sin recortar.
 const OPTION_MAP = {
     'none': ['auto', 'no-repeat'],
     'wallpaper': ['auto', 'repeat'],
@@ -36,6 +40,7 @@ export default class LoginWallpaperSync extends Extension {
 
         this._bgIds = BG_KEYS.map(k => this._bg.connect(`changed::${k}`, () => this._queue()));
         this._ifaceId = this._iface.connect('changed::color-scheme', () => this._queue());
+        this._monitorsId = Main.layoutManager.connect('monitors-changed', () => this._queue());
 
         this._stateFile = GLib.build_filenamev([
             GLib.get_user_state_dir(), 'login-wallpaper-sync', 'last-sync',
@@ -52,6 +57,9 @@ export default class LoginWallpaperSync extends Extension {
         this._bgIds?.forEach(id => this._bg.disconnect(id));
         if (this._ifaceId)
             this._iface.disconnect(this._ifaceId);
+        if (this._monitorsId)
+            Main.layoutManager.disconnect(this._monitorsId);
+        this._monitorsId = 0;
         this._bgIds = null;
         this._ifaceId = 0;
         this._bg = null;
@@ -79,7 +87,10 @@ export default class LoginWallpaperSync extends Extension {
         const color = this._bg.get_string('primary-color');
 
         const path = uri && option !== 'none' ? Gio.File.new_for_uri(uri).get_path() : null;
-        return {path, size, repeat, color};
+        // Tamaño del rectángulo que abarca todos los monitores (lo que usa mutter).
+        const stretch = option === 'spanned' && path
+            ? `${global.screen_width}x${global.screen_height}` : '';
+        return {path, size, repeat, color, stretch};
     }
 
     async _sync() {
@@ -105,7 +116,8 @@ export default class LoginWallpaperSync extends Extension {
             '--image', wp.path ?? '',
             '--size', wp.size,
             '--repeat', wp.repeat,
-            '--color', wp.color];
+            '--color', wp.color,
+            '--stretch', wp.stretch];
         const proc = Gio.Subprocess.new(argv,
             Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE);
         const [, stdout, stderr] = await proc.communicate_utf8_async(null, null);
