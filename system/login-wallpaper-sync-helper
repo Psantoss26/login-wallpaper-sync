@@ -1,0 +1,107 @@
+#!/bin/bash
+# Helper privilegiado de Login Wallpaper Sync.
+# Lo lanza la extensión con pkexec. Copia el fondo y su formato a la
+# configuración de GDM (com.ubuntu.login-screen) y la disposición de
+# monitores del usuario, para que la pantalla de inicio se vea igual.
+#
+# Los archivos del usuario se leen CON SUS PERMISOS (setpriv), nunca como
+# root, para que no sirva para leer archivos ajenos.
+set -euo pipefail
+umask 022
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+DEST_DIR=/usr/local/share/login-wallpaper-sync
+DCONF_FILE=/usr/share/gdm/dconf/95-login-wallpaper-sync
+GDM_HOME=/var/lib/gdm3
+GENERATE=/usr/share/gdm/generate-config
+MAX_IMAGE_BYTES=$((150 * 1024 * 1024))
+MAX_XML_BYTES=$((1024 * 1024))
+
+die() { echo "login-wallpaper-sync: $*" >&2; exit 1; }
+
+[[ $EUID -eq 0 ]] || die "debe ejecutarse como root (vía pkexec)"
+uid=${PKEXEC_UID:-}
+[[ $uid =~ ^[0-9]+$ ]] || die "falta PKEXEC_UID; lánzalo con pkexec"
+IFS=: read -r user_name _ _ gid _ user_home _ < <(getent passwd "$uid") || die "usuario $uid desconocido"
+
+image='' size='cover' repeat='no-repeat' color=''
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        --image)  image=${2-};  shift 2 ;;
+        --size)   size=${2-};   shift 2 ;;
+        --repeat) repeat=${2-}; shift 2 ;;
+        --color)  color=${2-};  shift 2 ;;
+        *) die "argumento desconocido: $1" ;;
+    esac
+done
+
+[[ $size =~ ^(auto|cover|contain)$ ]] || die "background-size no válido: $size"
+[[ $repeat =~ ^(repeat|repeat-x|repeat-y|no-repeat|space|round)$ ]] || die "background-repeat no válido: $repeat"
+[[ -z $color || $color =~ ^#[0-9A-Fa-f]{6}$ ]] || die "color no válido: $color"
+[[ -z $image || $image == /* ]] || die "la ruta de la imagen debe ser absoluta"
+
+as_user() {
+    setpriv --reuid="$uid" --regid="$gid" --init-groups --no-new-privs --reset-env -- "$@"
+}
+
+tmpdir=$(mktemp -d)
+trap 'rm -rf "$tmpdir"' EXIT
+changed=0
+
+# --- Imagen ---------------------------------------------------------------
+uri=''
+if [[ -n $image ]]; then
+    as_user head -c $((MAX_IMAGE_BYTES + 1)) -- "$image" > "$tmpdir/img" \
+        || die "no se pudo leer la imagen como $user_name: $image"
+    (( $(stat -c %s "$tmpdir/img") <= MAX_IMAGE_BYTES )) || die "imagen demasiado grande"
+    case $(file -b --mime-type "$tmpdir/img") in
+        image/jpeg) ext=jpg ;;
+        image/png)  ext=png ;;
+        image/webp) ext=webp ;;
+        image/svg+xml) ext=svg ;;
+        *) die "formato de imagen no soportado" ;;
+    esac
+    hash=$(sha256sum "$tmpdir/img" | cut -c1-16)
+    dest="$DEST_DIR/background-$hash.$ext"
+    install -d -m 755 "$DEST_DIR"
+    if [[ ! -f $dest ]]; then
+        install -m 644 "$tmpdir/img" "$dest"
+        changed=1
+    fi
+    find "$DEST_DIR" -maxdepth 1 -type f -name 'background-*' ! -path "$dest" -delete
+    uri="file://$dest"
+fi
+
+# --- dconf de GDM ---------------------------------------------------------
+cat > "$tmpdir/dconf" <<EOF
+# Generado por Login Wallpaper Sync. No editar a mano.
+[com/ubuntu/login-screen]
+background-picture-uri='$uri'
+background-size='$size'
+background-repeat='$repeat'
+background-color='$color'
+EOF
+if ! cmp -s "$tmpdir/dconf" "$DCONF_FILE"; then
+    install -m 644 "$tmpdir/dconf" "$DCONF_FILE"
+    changed=1
+fi
+
+# --- Disposición de monitores (para que 'spanned' cuadre igual) -----------
+monitors_note='sin monitors.xml'
+if as_user head -c $((MAX_XML_BYTES + 1)) -- "$user_home/.config/monitors.xml" > "$tmpdir/monitors.xml" 2>/dev/null \
+   && (( $(stat -c %s "$tmpdir/monitors.xml") <= MAX_XML_BYTES )) \
+   && grep -q '<monitors' "$tmpdir/monitors.xml"; then
+    install -d -o gdm -g gdm -m 700 "$GDM_HOME/.config"
+    if ! cmp -s "$tmpdir/monitors.xml" "$GDM_HOME/.config/monitors.xml"; then
+        install -o gdm -g gdm -m 644 "$tmpdir/monitors.xml" "$GDM_HOME/.config/monitors.xml"
+    fi
+    monitors_note='monitors.xml copiado'
+fi
+
+# --- Recompilar la base dconf de GDM ---------------------------------------
+if (( changed )); then
+    "$GENERATE" >/dev/null
+    echo "GDM actualizado: ${uri:-solo color} ($size, $repeat, ${color:-sin color}); $monitors_note"
+else
+    echo "GDM ya estaba al día; $monitors_note"
+fi

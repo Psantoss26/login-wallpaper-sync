@@ -1,0 +1,8 @@
+{
+  "uuid": "login-wallpaper-sync@psantoss26",
+  "name": "Login Wallpaper Sync",
+  "description": "Copia el fondo de la pantalla de bloqueo (imagen, ajuste y color) a la pantalla de inicio de sesión (GDM) para que se vea igual al encender el PC.",
+  "shell-version": ["48", "49", "50"],
+  "version": 1,
+  "url": "https://github.com/psantoss26/login-wallpaper-sync"
+}

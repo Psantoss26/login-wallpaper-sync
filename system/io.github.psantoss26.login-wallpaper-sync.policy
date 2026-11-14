@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Login Wallpaper Sync</vendor>
+  <action id="io.github.psantoss26.login-wallpaper-sync">
+    <description>Sync the lock screen wallpaper to the login screen</description>
+    <description xml:lang="es">Copiar el fondo de la pantalla de bloqueo a la de inicio de sesión</description>
+    <message>Authentication is required to change the login screen wallpaper</message>
+    <message xml:lang="es">Se necesita autenticación para cambiar el fondo de la pantalla de inicio</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/libexec/login-wallpaper-sync-helper</annotate>
+  </action>
+</policyconfig>
