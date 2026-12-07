@@ -36,3 +36,7 @@ Logs: `journalctl --user -b -g login-wallpaper-sync` (o `journalctl -b /usr/bin/
 
 - La pantalla de bloqueo de GNOME aplica desenfoque; GDM muestra la imagen nítida.
 - `zoom` (por monitor) se ve en GDM como un único fondo repartido sobre todos los monitores.
+
+## Licencia
+
+[MIT](LICENSE)
